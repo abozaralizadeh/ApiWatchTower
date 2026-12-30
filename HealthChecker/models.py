@@ -1,9 +1,48 @@
+import json
+
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.conf import settings
 import redis
 
 
 r = redis.Redis(host=settings.AWT_REDIS_HOST, port=settings.AWT_REDIS_PORT, db=1, decode_responses=True)
+
+
+def parse_temporary_headers(raw_headers):
+    """Parse per-rule temporary headers from a JSON object or 'Key: Value' lines."""
+    if not raw_headers or not raw_headers.strip():
+        return {}
+
+    text = raw_headers.strip()
+    if text.startswith('{') or text.startswith('['):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError('Invalid JSON in temporary headers: {}'.format(exc))
+        if not isinstance(parsed, dict):
+            raise ValueError('Temporary headers JSON must be an object mapping header names to values.')
+        headers = {}
+        for key, value in parsed.items():
+            key_str = str(key).strip()
+            if not key_str:
+                raise ValueError('Temporary header name cannot be empty.')
+            headers[key_str] = '' if value is None else str(value)
+        return headers
+
+    headers = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if ':' not in line:
+            raise ValueError('Invalid header line "{}": expected "Key: Value" format or JSON object.'.format(line))
+        key, value = line.split(':', 1)
+        key = key.strip()
+        if not key:
+            raise ValueError('Temporary header name cannot be empty in line "{}".'.format(line))
+        headers[key] = value.strip()
+    return headers
 
 
 class Header(models.Model):
@@ -51,6 +90,11 @@ class HealthCheckRule(models.Model):
         default='get',
     )
     headers = models.ManyToManyField(Header, blank=True)
+    temporary_headers = models.TextField(
+        blank=True,
+        null=True,
+        help_text='Headers not saved in the Header table. Use JSON (e.g. {"Key": "Value"}) or one "Key: Value" per line.',
+    )
     request_body = models.TextField(blank=True, null=True)
     client_certificate = models.ForeignKey(ClientCertificate, on_delete=models.SET_NULL, blank=True, null=True)
     expected_response_code = models.CharField(max_length=8, help_text='Regular Expression', default='200', blank=True,
@@ -61,6 +105,13 @@ class HealthCheckRule(models.Model):
     run_after = models.ForeignKey('HealthCheckRule', on_delete=models.SET_NULL, related_name='nexts', blank=True,
                                   null=True)
     description = models.TextField(blank=True, null=True)
+
+    def clean(self):
+        super().clean()
+        try:
+            parse_temporary_headers(self.temporary_headers)
+        except ValueError as exc:
+            raise ValidationError({'temporary_headers': str(exc)})
 
     def __str__(self):
         return self.name
