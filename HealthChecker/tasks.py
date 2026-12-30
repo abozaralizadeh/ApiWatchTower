@@ -91,9 +91,13 @@ def make_http_call(rule_id):
                 cert = cert_file_path
         headers = {}
         for header in rule.headers.all():
-            hvalue = populate_placeholders(header.value)
-            headers[header.key] = hvalue
-            curl += " -H \"{}: {}\"".format(header.key, hvalue)
+            headers[header.key] = populate_placeholders(header.value)
+
+        for hkey, hvalue in parse_temporary_headers(rule.temporary_headers).items():
+            headers[hkey] = populate_placeholders(hvalue)
+
+        for hkey, hvalue in headers.items():
+            curl += " -H \"{}: {}\"".format(hkey, hvalue)
 
         if rule.http_method == 'get':
             r = requests.get(url, cert=cert, headers=headers, verify=False)
